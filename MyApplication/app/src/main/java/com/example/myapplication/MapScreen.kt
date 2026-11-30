@@ -1,8 +1,8 @@
 package com.example.myapplication
 
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,11 +12,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,19 +23,29 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.myapplication.ui.theme.MyApplicationTheme
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 // Colours from your Figma notes
 private val PageBackground = Color.White
@@ -51,15 +59,32 @@ private val BusText = Color(0xFF7050BB)
 private val NavGrey = Color(0xFF8A8A8A)
 
 @Composable
-fun MapScreen(onReportClick: () -> Unit = {}) {
+fun MapScreen(
+    hazards: List<Hazard> = emptyList(),
+    onReportClick: () -> Unit = {},
+    votedIds: Set<String> = emptySet(),                         // reports this person already answered
+    onVote: (String, Boolean) -> Unit = { _, _ -> },             // (report id, still happening?)
+    loadPhoto: suspend (String) -> ByteArray? = { null }         // downloads a report's photo
+) {
     var selected by remember { mutableStateOf("All") }
+    // Which pins the chips allow
+    val showHazards = selected != "Bus stops"
+    val showBusStops = selected != "Hazards"
+    // Only active reports from the last 24 hours appear on the map
+    val now = System.currentTimeMillis()
+    val visibleHazards = hazards.filter {
+        it.status == HazardStatus.ACTIVE && now - it.createdAt < 24 * 60 * 60 * 1000L
+    }
+    // The pin the user tapped (null = none)
+    var selectedId by remember { mutableStateOf<String?>(null) }
+    // Increases each time the recenter button is tapped
+    var recenterTrigger by remember { mutableIntStateOf(0) }
+    val selectedHazard = if (showHazards) visibleHazards.find { it.id == selectedId } else null
 
     Column(
         Modifier
             .fillMaxSize()
             .background(PageBackground)
-            .statusBarsPadding()
-            .navigationBarsPadding()
             .padding(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -109,7 +134,7 @@ fun MapScreen(onReportClick: () -> Unit = {}) {
         // Title and subtitle
         Column {
             Text("Campus map", fontSize = 39.sp, fontWeight = FontWeight.Bold, color = TitleColor)
-            Text("Illustrative map · Sample reports, not verified", fontSize = 12.sp, color = SubtitleColor)
+            Text("Live community reports · Not verified", fontSize = 12.sp, color = SubtitleColor)
         }
 
         // Filter chips
@@ -128,69 +153,43 @@ fun MapScreen(onReportClick: () -> Unit = {}) {
                 .clip(RoundedCornerShape(24.dp))
                 .background(MapColor)
         ) {
-            // TODO: Add map_background Image here when R.drawable.map_background is exported from Figma
-
-            Text("Map goes here", Modifier.align(Alignment.Center), fontSize = 14.sp, color = SubtitleColor)
-
-            Box(
-                Modifier
-                    .align(Alignment.TopStart)
-                    .padding(12.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(Color.White)
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
-            ) {
-                Text("UM · Illustrative only", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = SubtitleColor)
+            if (LocalInspectionMode.current) {
+                // The Android Studio preview cannot download map tiles
+                Text(
+                    "OpenStreetMap shows here when the app runs",
+                    Modifier.align(Alignment.Center), fontSize = 13.sp, color = SubtitleColor
+                )
+            } else {
+                CampusOsmMap(
+                    hazards = if (showHazards) visibleHazards else emptyList(),
+                    onPinClick = { id -> selectedId = id },
+                    recenterTrigger = recenterTrigger,
+                    modifier = Modifier.matchParentSize()
+                )
             }
 
-            // Map markers
-            // 1. Flood marker
-            Image(
-                painter = painterResource(id = R.drawable.flood_map_marker),
-                contentDescription = "Flooded road marker",
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .offset(x = (-40).dp, y = 50.dp)
-                    .size(45.dp)
+            if (showHazards && visibleHazards.isEmpty()) {
+                MapLabel("No active reports right now", Modifier.align(Alignment.Center))
+            }
+            if (selected == "Bus stops") {
+                MapLabel("Bus stop data not added yet", Modifier.align(Alignment.Center))
+            }
+
+            // Live count of reports
+            MapLabel(
+                "${visibleHazards.size} active reports",
+                Modifier.align(Alignment.TopStart).padding(12.dp)
             )
 
-            // 2. Blocked drain marker
-            Image(
-                painter = painterResource(id = R.drawable.blocked_drain_map_marker),
-                contentDescription = "Blocked drain marker",
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .offset(x = 40.dp, y = (-20).dp)
-                    .size(45.dp)
-            )
-
-            // 3. Bus stop marker 1
-            Image(
-                painter = painterResource(id = R.drawable.bus_map_marker),
-                contentDescription = "Bus stop marker 1",
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .offset(x = (-50).dp, y = (-30).dp)
-                    .size(45.dp)
-            )
-
-            // 4. Bus stop marker 2
-            Image(
-                painter = painterResource(id = R.drawable.bus_map_marker),
-                contentDescription = "Bus stop marker 2",
-                modifier = Modifier
+            // Required credit for the map (MapTiler free plan + OpenStreetMap data)
+            Text(
+                "© MapTiler © OpenStreetMap contributors",
+                Modifier
                     .align(Alignment.BottomStart)
-                    .offset(x = 70.dp, y = (-70).dp)
-                    .size(45.dp)
-            )
-            //5. fallen tree marker
-            Image(
-                painter = painterResource(id = R.drawable.fallen_tree),
-                contentDescription = "Fallen Tree Marker",
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .offset(x = 100.dp, y = (-50).dp)
-                    .size(45.dp)
+                    .padding(8.dp)
+                    .background(Color.White.copy(alpha = 0.8f))
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                fontSize = 9.sp, color = SubtitleColor
             )
 
             // Location button (Recenter map)
@@ -201,7 +200,7 @@ fun MapScreen(onReportClick: () -> Unit = {}) {
                     .size(40.dp)
                     .clip(CircleShape)
                     .background(Color.White)
-                    .clickable { /* Recenter map */ },
+                    .clickable { recenterTrigger++ },
                 contentAlignment = Alignment.Center
             ) {
                 Image(
@@ -212,15 +211,25 @@ fun MapScreen(onReportClick: () -> Unit = {}) {
             }
         }
 
-        // Legend
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.fillMaxWidth()) {
-                LegendItem("Flooded road", Color(0xFF6B8CC7), Modifier.weight(1f))
-                LegendItem("Blocked drain", Color(0xFFC48B4A), Modifier.weight(1f))
-            }
-            Row(Modifier.fillMaxWidth()) {
-                LegendItem("Fallen tree", Color(0xFF6B9B6E), Modifier.weight(1f))
-                LegendItem("Bus stops", Color(0xFF9B7FD6), Modifier.weight(1f))
+        // Tapped pin: show its details. Otherwise: show the legend.
+        if (selectedHazard != null) {
+            HazardCard(
+                hazard = selectedHazard,
+                alreadyVoted = selectedHazard.id in votedIds,
+                onVote = { stillHappening -> onVote(selectedHazard.id, stillHappening) },
+                loadPhoto = loadPhoto,
+                onClose = { selectedId = null }
+            )
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth()) {
+                    LegendItem("Flooded road", Color(0xFF6B8CC7), Modifier.weight(1f))
+                    LegendItem("Blocked drain", Color(0xFFC48B4A), Modifier.weight(1f))
+                }
+                Row(Modifier.fillMaxWidth()) {
+                    LegendItem("Fallen tree", Color(0xFF6B9B6E), Modifier.weight(1f))
+                    LegendItem("Bus stops", Color(0xFF9B7FD6), Modifier.weight(1f))
+                }
             }
         }
 
@@ -233,23 +242,135 @@ fun MapScreen(onReportClick: () -> Unit = {}) {
         ) {
             Text("+  Report hazard", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
         }
+    }
+}
 
-        // Bottom navigation bar
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(32.dp))
-                .background(Color.White)
-                .border(1.dp, Color(0xFFE3E3E3), RoundedCornerShape(32.dp))
-                .padding(vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceAround
-        ) {
-            NavItem(label = "Home", isSelected = false, iconResId = R.drawable.home_icon)
-            NavItem(label = "AI Assistant", isSelected = false, iconResId = R.drawable.ai_assistant_icon)
-            NavItem(label = "Map", isSelected = true, iconResId = R.drawable.map)
-            NavItem(label = "Profile", isSelected = false, iconResId = R.drawable.profile)
+// Small white rounded label drawn on top of the map
+@Composable
+private fun MapLabel(text: String, modifier: Modifier = Modifier) {
+    Box(
+        modifier
+            .clip(RoundedCornerShape(50))
+            .background(Color.White)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+    ) {
+        Text(text, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = SubtitleColor)
+    }
+}
+
+// The card shown under the map when a pin is tapped (from the "Selected campus hazard" Figma frame)
+@Composable
+private fun HazardCard(
+    hazard: Hazard,
+    alreadyVoted: Boolean,
+    onVote: (Boolean) -> Unit,
+    loadPhoto: suspend (String) -> ByteArray?,
+    onClose: () -> Unit
+) {
+    val time = SimpleDateFormat("d MMM, h:mm a", Locale.getDefault()).format(Date(hazard.createdAt))
+
+    // Download the photo only when this card opens (keyed on the report id)
+    var photo by remember(hazard.id) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(hazard.id) {
+        if (hazard.hasPhoto) {
+            val bytes = loadPhoto(hazard.id)
+            photo = bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
         }
     }
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(BusFill)
+    ) {
+        // Photo strip at the top of the card (only for reports with a photo)
+        if (hazard.hasPhoto) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(110.dp)
+                    .background(Color(0xFFDDD8F0)),
+                contentAlignment = Alignment.Center
+            ) {
+                val loaded = photo
+                if (loaded != null) {
+                    Image(
+                        bitmap = loaded,
+                        contentDescription = "Photo of ${hazard.category.label}",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Text("Loading photo…", fontSize = 12.sp, color = SubtitleColor)
+                }
+            }
+        }
+
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(hazard.category.label, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TitleColor)
+                Box(
+                    Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(Color.White)
+                        .clickable { onClose() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("✕", fontSize = 14.sp, color = TitleColor)
+                }
+            }
+            Text(hazard.locationLabel, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = BusText)
+            val verified = if (hazard.confirmCount > 0)
+                "Confirmed by ${hazard.confirmCount} ${if (hazard.confirmCount == 1) "person" else "people"}"
+            else "Unverified"
+            Text("Reported $time · $verified", fontSize = 11.sp, color = SubtitleColor)
+            if (hazard.description.isNotBlank()) {
+                Text(
+                    hazard.description, fontSize = 13.sp, color = TitleColor,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            // "Still happening?" Yes / No (one answer per person per report)
+            Spacer(Modifier.height(6.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Still happening?", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TitleColor)
+                if (alreadyVoted) {
+                    VoteButton("Thanks!", filled = true, onClick = {})
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        VoteButton("Yes", filled = true) { onVote(true) }
+                        VoteButton("No", filled = false) { onVote(false) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Rounded Yes / No button from the Figma card: black (filled) or white
+@Composable
+private fun VoteButton(text: String, filled: Boolean, onClick: () -> Unit) {
+    Text(
+        text,
+        Modifier
+            .clip(RoundedCornerShape(50))
+            .background(if (filled) TitleColor else Color.White)
+            .clickable { onClick() }
+            .padding(horizontal = 20.dp, vertical = 8.dp),
+        fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+        color = if (filled) Color.White else TitleColor
+    )
 }
 
 @Composable
@@ -286,44 +407,14 @@ fun LegendItem(label: String, color: Color, modifier: Modifier = Modifier) {
     }
 }
 
-@Composable
-fun NavItem(label: String, isSelected: Boolean, iconResId: Int? = null) {
-    val resolvedIconRes = iconResId ?: when (label) {
-        "Home" -> R.drawable.home_icon
-        "AI Assistant" -> R.drawable.ai_assistant_icon
-        "Map" -> R.drawable.map
-        "Profile" -> R.drawable.profile
-        else -> null
-    }
-    val tint = if (isSelected) BusText else NavGrey
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.clickable { }
-    ) {
-        if (resolvedIconRes != null) {
-            Image(
-                painter = painterResource(id = resolvedIconRes),
-                contentDescription = label,
-                modifier = Modifier.size(24.dp)
-            )
-        } else {
-            Box(
-                Modifier
-                    .size(24.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(tint.copy(alpha = 0.25f))
-            )
-        }
-        Spacer(Modifier.height(4.dp))
-        Text(
-            label, fontSize = 11.sp, color = tint,
-            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-        )
-    }
-}
-
 @Preview(showBackground = true, widthDp = 390, heightDp = 844)
 @Composable
 fun MapScreenPreview() {
-    MyApplicationTheme(darkTheme = false) { MapScreen() }
+    val now = System.currentTimeMillis()
+    val samples = listOf(
+        Hazard("1", HazardCategory.FLOOD, "Water pooling by the kerb", "Near UM Library", now),
+        Hazard("2", HazardCategory.TREE, "Branch across the path", "Kompleks Perdanasiswa", now),
+        Hazard("3", HazardCategory.DRAIN, "Drain overflowing", "Faculty of Computer Science & IT", now)
+    )
+    MyApplicationTheme(darkTheme = false) { MapScreen(hazards = samples) }
 }

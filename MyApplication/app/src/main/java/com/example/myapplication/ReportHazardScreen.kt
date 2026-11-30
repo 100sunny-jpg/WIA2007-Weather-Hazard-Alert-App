@@ -1,5 +1,10 @@
 package com.example.myapplication
 
+import android.graphics.Bitmap
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,19 +16,21 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,6 +40,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
@@ -51,19 +61,70 @@ private val PeachFill = Color(0xFFF5E6DF)
 private val GreenFill = Color(0xFFE3F0E1)
 
 @Composable
-fun ReportHazardScreen(onBack: () -> Unit = {}, onSubmit: () -> Unit = {}) {
+fun ReportHazardScreen(
+    onBack: () -> Unit = {},
+    onSubmit: (HazardCategory, String, String, Bitmap?) -> Unit = { _, _, _, _ -> }
+) {
     var category by remember { mutableStateOf("Flooded road") }
-    // Sample text so the preview matches Figma. Change it to "" when the real app is built.
-    var description by remember {
-        mutableStateOf("Water is pooling beside the library kerb after rain. The walkway is partly covered.")
+    var location by remember { mutableStateOf(CampusPlaces.first()) }
+    var showLocationPicker by remember { mutableStateOf(false) }
+
+    // Optional photo of the hazard
+    val context = LocalContext.current
+    var photo by remember { mutableStateOf<Bitmap?>(null) }
+    // Camera: returns a small photo directly, no storage permission needed
+    val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap ->
+        if (bitmap != null) photo = bitmap
     }
+    // Gallery: Android's photo picker, no storage permission needed
+    val choosePhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) photo = loadBitmapFromUri(context, uri)
+    }
+
+    // Pop-up list of campus places, opened by the Edit link
+    if (showLocationPicker) {
+        AlertDialog(
+            onDismissRequest = { showLocationPicker = false },
+            title = { Text("Where is the hazard?") },
+            text = {
+                // Scrolls, since the list now has 20 places
+                Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
+                    CampusPlaces.forEach { place ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    location = place
+                                    showLocationPicker = false
+                                }
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = place == location,
+                                onClick = {
+                                    location = place
+                                    showLocationPicker = false
+                                }
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(place, fontSize = 14.sp, color = Ink)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showLocationPicker = false }) { Text("Cancel") }
+            }
+        )
+    }
+    // Starts empty: the Submit button stays disabled until something is typed
+    var description by remember { mutableStateOf("") }
 
     Column(
         Modifier
             .fillMaxSize()
             .background(PageBg)
-            .statusBarsPadding()
-            .navigationBarsPadding()
             .padding(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -92,19 +153,54 @@ fun ReportHazardScreen(onBack: () -> Unit = {}, onSubmit: () -> Unit = {}) {
                 SectionLabel("Photo")
                 Text("Optional", fontSize = 12.sp, color = Grey)
             }
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .height(130.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(LavenderFill)
-                    .border(1.5.dp, Purple.copy(alpha = 0.5f), RoundedCornerShape(20.dp))
-                    .clickable { },
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Text("Take or upload a photo", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Ink)
-                Text("JPG or PNG · Up to 10 MB", fontSize = 11.sp, color = Grey)
+            val currentPhoto = photo
+            if (currentPhoto == null) {
+                // Empty state: two ways to add a photo
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(LavenderFill)
+                        .border(1.5.dp, Purple.copy(alpha = 0.5f), RoundedCornerShape(20.dp))
+                        .padding(16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("Take or upload a photo", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Ink)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PhotoButton("Take photo") { takePhoto.launch(null) }
+                        PhotoButton("Choose photo") {
+                            choosePhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }
+                    }
+                    Text("A photo helps others confirm the hazard", fontSize = 11.sp, color = Grey)
+                }
+            } else {
+                // Preview of the chosen photo, with a way to remove it
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(180.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                ) {
+                    Image(
+                        bitmap = currentPhoto.asImageBitmap(),
+                        contentDescription = "Photo of the hazard",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Text(
+                        "Remove",
+                        Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(10.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.White)
+                            .clickable { photo = null }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Purple
+                    )
+                }
             }
 
             SectionLabel("Location")
@@ -119,10 +215,16 @@ fun ReportHazardScreen(onBack: () -> Unit = {}, onSubmit: () -> Unit = {}) {
                 Box(Modifier.size(10.dp).background(Purple, CircleShape)) // icon placeholder
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("Near UM Library", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Ink)
-                    Text("Auto-filled · Sample location", fontSize = 11.sp, color = Grey)
+                    Text(location, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Ink)
+                    Text("Chosen from campus places · Tap Edit to change", fontSize = 11.sp, color = Grey)
                 }
-                Text("Edit", Modifier.clickable { }, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Purple)
+                Text(
+                    "Edit",
+                    Modifier
+                        .clickable { showLocationPicker = true }
+                        .padding(8.dp),   // bigger tap area
+                    fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Purple
+                )
             }
 
             SectionLabel("Short description")
@@ -131,6 +233,7 @@ fun ReportHazardScreen(onBack: () -> Unit = {}, onSubmit: () -> Unit = {}) {
                 onValueChange = { if (it.length <= 240) description = it },
                 modifier = Modifier.fillMaxWidth().height(140.dp),
                 shape = RoundedCornerShape(20.dp),
+                placeholder = { Text("Describe what you see, e.g. water pooling beside the library kerb", color = Grey) },
                 supportingText = {
                     Text(
                         "${description.length} / 240",
@@ -144,7 +247,7 @@ fun ReportHazardScreen(onBack: () -> Unit = {}, onSubmit: () -> Unit = {}) {
                 Box(Modifier.padding(top = 3.dp).size(10.dp).border(1.dp, Grey, CircleShape)) // icon placeholder
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    "Demo only. No report will be sent. In immediate danger, contact campus security.",
+                    "Reports are shared with other students and are not verified. In immediate danger, contact campus security.",
                     fontSize = 11.sp, color = Grey
                 )
             }
@@ -152,30 +255,34 @@ fun ReportHazardScreen(onBack: () -> Unit = {}, onSubmit: () -> Unit = {}) {
 
         // Submit button
         Button(
-            onClick = onSubmit,
+            onClick = { onSubmit(HazardCategory.fromLabel(category), description, location, photo) },
+            enabled = description.isNotBlank(),
             modifier = Modifier.fillMaxWidth().height(56.dp),
             shape = RoundedCornerShape(50),
-            colors = ButtonDefaults.buttonColors(containerColor = Ink, contentColor = Color.White)
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Ink,
+                contentColor = Color.White,
+                disabledContainerColor = Ink.copy(alpha = 0.3f),
+                disabledContentColor = Color.White
+            )
         ) {
             Text("Submit report", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
         }
-
-        // Bottom navigation bar (NavItem comes from MapScreen.kt)
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(32.dp))
-                .background(Color.White)
-                .border(1.dp, Color(0xFFE3E3E3), RoundedCornerShape(32.dp))
-                .padding(vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceAround
-        ) {
-            NavItem("Home", false)
-            NavItem("AI Assistant", false)
-            NavItem("Map", true)
-            NavItem("Profile", false)
-        }
     }
+}
+
+// Small white pill button used in the photo box
+@Composable
+private fun PhotoButton(text: String, onClick: () -> Unit) {
+    Text(
+        text,
+        Modifier
+            .clip(RoundedCornerShape(50))
+            .background(Color.White)
+            .clickable { onClick() }
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Purple
+    )
 }
 
 @Composable
